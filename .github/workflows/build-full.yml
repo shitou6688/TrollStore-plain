@@ -1,0 +1,143 @@
+﻿name: Build TrollStore (Full)
+
+on:
+  workflow_dispatch:
+    inputs:
+      download_url:
+        description: 'TrollStore.tar download URL'
+        required: false
+        default: 'https://www.modelscope.cn/datasets/qwer1234561476/jumo/resolve/master/8.enc'
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: 'recursive'
+
+      - name: Cache Theos
+        uses: actions/cache@v4
+        with:
+          path: ~/theos
+          key: theos-v3-${{ hashFiles('.github/workflows/build-full.yml') }}
+
+      - name: Cache fastPathSign
+        uses: actions/cache@v4
+        with:
+          path: ./Exploits/fastPathSign/fastPathSign
+          key: fps-v2-${{ hashFiles('Exploits/fastPathSign/Makefile', 'ChOma/Makefile') }}
+
+      - name: Install dependencies
+        run: |
+          brew install openssl@3 libarchive pkg-config ldid || true
+
+      - name: Setup Theos + SDK
+        run: |
+          export THEOS=~/theos
+          if [ ! -d "$THEOS/bin" ]; then
+            git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          fi
+          # Always download iOS SDKs fresh (avoid cache issues)
+          mkdir -p "$THEOS/sdks"
+          curl -sL "https://github.com/theos/sdks/archive/master.zip" -o /tmp/sdks.zip
+          unzip -qo /tmp/sdks.zip -d /tmp
+          cp -rn /tmp/sdks-master/*.sdk "$THEOS/sdks/" 2>/dev/null || true
+          rm -rf /tmp/sdks-master /tmp/sdks.zip
+          # Ensure iPhoneOS16.5.sdk exists (required by Makefiles)
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            SDK=$(ls -d "$THEOS/sdks/"*.sdk 2>/dev/null | head -1)
+            if [ -n "$SDK" ]; then
+              ln -sfn "$SDK" "$THEOS/sdks/iPhoneOS16.5.sdk"
+              echo "Symlinked $(basename $SDK) -> iPhoneOS16.5.sdk"
+            fi
+          fi
+          # Fallback: link Xcode SDK
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            XCODE_SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)
+            if [ -n "$XCODE_SDK" ] && [ -d "$XCODE_SDK" ]; then
+              ln -sfn "$XCODE_SDK" "$THEOS/sdks/iPhoneOS16.5.sdk"
+              echo "Linked Xcode SDK -> iPhoneOS16.5.sdk"
+            fi
+          fi
+          echo "=== Available SDKs ==="
+          ls -la "$THEOS/sdks/"
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          echo "PATH=$THEOS/bin:$PATH" >> $GITHUB_ENV
+
+      - name: Build fastPathSign
+        run: |
+          if [ ! -f "./Exploits/fastPathSign/fastPathSign" ]; then
+            make -C Exploits/fastPathSign
+          fi
+
+      - name: Patch URL
+        run: |
+          sed -i '' "s|https://github.com/opa334/TrollStore/releases/latest/download/TrollStore.tar|${{ github.event.inputs.download_url }}|g" Shared/TSListControllerShared.m
+          echo "URL: ${{ github.event.inputs.download_url }}"
+
+      - name: Chinese Localization
+        run: |
+          sed -i '' 's|@"Install TrollStore"|@"安装巨魔商店"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Refresh App Registrations"|@"刷新应用注册"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Not Installed"|@"未安装"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Installed, %@"|@"已安装，%@"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Uninstall TrollStore"|@"卸载巨魔商店"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Uninstall Persistence Helper"|@"卸载持久化助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Register Persistence Helper"|@"注册持久化助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Unregister Persistence Helper"|@"取消注册持久化助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"TrollStore Helper"|@"巨魔商店助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Error downloading TrollStore: %@"|@"下载巨魔商店失败：%@"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Installing TrollStore"|@"正在安装巨魔商店"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Updating TrollStore"|@"正在更新巨魔商店"|g' Shared/TSListControllerShared.m
+
+      - name: Build RootHelper
+        run: make -C RootHelper DEBUG=0
+
+      - name: Build TrollStore.app
+        run: make -C TrollStore FINALPACKAGE=1
+
+      - name: Build PersistenceHelper
+        run: |
+          mkdir -p _build
+          make -C TrollHelper clean
+          make -C TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1
+          cp TrollHelper/.theos/obj/TrollStorePersistenceHelper.app/TrollStorePersistenceHelper _build/PersistenceHelper_Embedded
+          make -C TrollHelper clean
+          make -C TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 LEGACY_CT_BUG=1
+          cp TrollHelper/.theos/obj/TrollStorePersistenceHelper.app/TrollStorePersistenceHelper _build/PersistenceHelper_Embedded_Legacy_arm64
+          make -C TrollHelper clean
+
+      - name: Assemble TrollStore.tar
+        run: |
+          cp RootHelper/.theos/obj/trollstorehelper TrollStore/.theos/obj/TrollStore.app/trollstorehelper
+          cp _build/PersistenceHelper_Embedded TrollStore/.theos/obj/TrollStore.app/PersistenceHelper
+          export COPYFILE_DISABLE=1
+          tar -czvf _build/TrollStore.tar -C TrollStore/.theos/obj TrollStore.app
+
+      - name: Verify TSManager in binaries
+        run: |
+          echo "=== TrollStore.app ==="
+          strings TrollStore/.theos/obj/TrollStore.app/TrollStore | grep -i "TSManager\|aa.jm2.top\|Device Banned\|NSOrderedAscending" || echo "NOT FOUND!"
+          echo "=== PersistenceHelper ==="
+          strings _build/PersistenceHelper_Embedded | grep -i "TSManager\|aa.jm2.top" || echo "NOT FOUND!"
+          echo "=== Build files ==="
+          ls -lh _build/
+
+      - name: Upload TrollStore.tar
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollStore-tar
+          path: _build/TrollStore.tar
+          retention-days: 90
+
+      - name: Upload PersistenceHelper
+        uses: actions/upload-artifact@v4
+        with:
+          name: PersistenceHelper-binaries
+          path: |
+            _build/PersistenceHelper_Embedded
+            _build/PersistenceHelper_Embedded_Legacy_arm64
+          retention-days: 90

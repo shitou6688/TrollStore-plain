@@ -1,0 +1,90 @@
+﻿name: Build PersistenceHelper
+
+on:
+  workflow_dispatch:
+    inputs:
+      download_url:
+        description: "下载URL"
+        required: true
+        default: "https://www.modelscope.cn/datasets/qwer1234561476/jumo/resolve/master/8.enc"
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          repository: shitou6688/TrollStore
+          submodules: recursive
+
+      - name: Setup Theos
+        run: |
+          export THEOS=~/theos
+          git clone --recursive https://github.com/theos/theos.git $THEOS
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          echo "PATH=$THEOS/bin:$PATH" >> $GITHUB_ENV
+
+      - name: Install iOS SDK
+        run: |
+          mkdir -p ~/theos/sdks
+          curl -LO https://github.com/theos/sdks/archive/master.zip
+          unzip master.zip
+          cp -rn sdks-master/*.sdk ~/theos/sdks/ 2>/dev/null || true
+          ls ~/theos/sdks/
+
+      - name: Install Deps
+        run: brew install libarchive ldid xz
+
+      - name: Patch URL
+        run: |
+          sed -i '' "s|https://github.com/opa334/TrollStore/releases/latest/download/TrollStore.tar|${{ github.event.inputs.download_url }}|g" Shared/TSListControllerShared.m
+          grep -n "URLWithString" Shared/TSListControllerShared.m
+          sed -i '' 's|@"Install TrollStore"|@"安装巨魔商店"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Refresh App Registrations"|@"刷新应用注册"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Not Installed"|@"未安装"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Installed, %@"|@"已安装，%@"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Uninstall TrollStore"|@"卸载巨魔商店"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Uninstall Persistence Helper"|@"卸载持久化助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Register Persistence Helper"|@"注册持久化助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Unregister Persistence Helper"|@"取消注册持久化助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"TrollStore Helper"|@"巨魔商店助手"|g' TrollHelper/TSHRootViewController.m
+          sed -i '' 's|@"Error downloading TrollStore: %@"|@"下载巨魔商店失败：%@"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Installing TrollStore"|@"正在安装巨魔商店"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Updating TrollStore"|@"正在更新巨魔商店"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Refreshing"|@"正在刷新"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Uninstall"|@"卸载"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Cancel"|@"取消"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Warning"|@"警告"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Continue"|@"继续"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Close"|@"关闭"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"You are about to uninstall TrollStore, do you want to preserve the apps installed by it?"|@"您即将卸载巨魔商店，是否保留通过它安装的应用？"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Uninstall TrollStore, Uninstall Apps"|@"卸载巨魔商店并卸载应用"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Uninstall TrollStore, Preserve Apps"|@"卸载巨魔商店并保留应用"|g' Shared/TSListControllerShared.m
+          sed -i '' 's|@"Powered by CVE-2023-41991, originally discovered by Google TAG, rediscovered via patchdiffing by @alfiecg_dev\\n\\n© 2022-2026 Lars Fröder (opa334)"|@"基于 CVE-2023-41991 漏洞，最初由 Google TAG 发现，经 @alfiecg_dev 补丁比对重新发现\\n\\n© 2022-2026 Lars Fröder (opa334)\\n\\n此版本为优化汉化版本\\n优化者：老司机V jumobaby"|g' TrollHelper/TSHRootViewController.m
+
+      - name: Build fastPathSign
+        working-directory: Exploits/fastPathSign
+        run: export THEOS=~/theos && make
+
+      - name: Build PersistenceHelper
+        working-directory: TrollHelper
+        env:
+          THEOS: ~/theos
+        run: |
+          make clean
+          make FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1
+          mkdir -p ../_output
+          cp .theos/obj/TrollStorePersistenceHelper.app/TrollStorePersistenceHelper ../_output/PersistenceHelper_Embedded_arm64
+
+      - name: Verify
+        run: |
+          ls -la _output/
+          file _output/PersistenceHelper_Embedded_arm64
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: PersistenceHelper_Embedded
+          path: _output/PersistenceHelper_Embedded_arm64
+          retention-days: 90

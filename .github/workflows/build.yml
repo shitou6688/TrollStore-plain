@@ -1,0 +1,212 @@
+name: Build TrollStore (明文直链+封禁)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '发布到 Release'
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 拉 ChOma（锁定 964023d，兼容 2.1.1）
+        run: |
+          if [ ! -f "ChOma/src/MachO.c" ]; then
+            git clone https://github.com/opa334/ChOma.git ChOma
+            cd ChOma && git checkout 964023ddac2286ef8e843f90df64d44ac6a673df && cd ..
+            rm -rf ChOma/.git
+          fi
+          ls ChOma/src/ | head -3
+
+      - name: Cache Theos
+        uses: actions/cache@v4
+        with:
+          path: ~/theos
+          key: theos-v10-${{ hashFiles('.github/workflows/build.yml') }}
+
+      - name: Cache fastPathSign
+        uses: actions/cache@v4
+        with:
+          path: ./Exploits/fastPathSign/fastPathSign
+          key: fps-v9-${{ hashFiles('Exploits/fastPathSign/Makefile') }}
+
+      - name: 依赖（仓库自带 procursus ldid）
+        run: |
+          brew install openssl@3 libarchive pkg-config || true
+          chmod +x ldid ldid_procursus
+          sudo cp ldid_procursus /usr/local/bin/ldid
+          echo "ldid: $(ldid 2>&1 | head -1)"
+          echo "PKG_CONFIG_PATH=$(brew --prefix)/opt/openssl@3/lib/pkgconfig" >> $GITHUB_ENV
+
+      - name: Theos + SDK
+        run: |
+          export THEOS=~/theos
+          [ -d "$THEOS/bin" ] || git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            curl -sL "https://github.com/theos/sdks/archive/master.zip" -o /tmp/sdks.zip
+            unzip -qo /tmp/sdks.zip -d /tmp
+            mkdir -p "$THEOS/sdks"
+            cp -R /tmp/sdks-master/*.sdk "$THEOS/sdks/" 2>/dev/null || true
+            rm -rf /tmp/sdks-master /tmp/sdks.zip
+          fi
+          [ -d "$THEOS/sdks/iPhoneOS16.5.sdk" ] || \
+            ln -sfn "$(xcrun --sdk iphoneos --show-sdk-path)" "$THEOS/sdks/iPhoneOS16.5.sdk"
+          ls "$THEOS/sdks/"
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          echo "PATH=$THEOS/bin:$PATH" >> $GITHUB_ENV
+
+      - name: 编译 fastPathSign
+        run: |
+          [ -f Exploits/fastPathSign/fastPathSign ] || make -C Exploits/fastPathSign
+          file Exploits/fastPathSign/fastPathSign
+
+      - name: 从壳读 TeamID 生成证书
+        run: |
+          cd Victim
+          chmod +x make_cert.sh
+          rm -rf /tmp/vic && mkdir -p /tmp/vic
+          unzip -q InstallerVictim.ipa -d /tmp/vic
+          APP=$(find /tmp/vic/Payload -maxdepth 1 -type d -mindepth 1 | head -1)
+          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          TEAM=$(codesign -dvv "$APP/$BIN" 2>&1 | grep TeamIdentifier | head -1 | awk -F'=' '{print $NF}' | tr -d '[:space:]')
+          echo "外壳: $(basename $APP)  TeamID: $TEAM"
+          [ -n "$TEAM" ] || exit 1
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          ./make_cert.sh "$TEAM"
+          openssl pkcs12 -info -in victim.p12 -passin pass: -nokeys 2>&1 | grep subject= | head -1
+
+      - name: 编译 pwnify
+        run: make -C Pwnify
+
+      - name: 编译 RootHelper + TrollStore
+        run: |
+          make -C RootHelper DEBUG=0
+          make -C TrollStore FINALPACKAGE=1
+
+      - name: 编译 PersistenceHelper（三变体）
+        run: |
+          mkdir -p _build
+          make -C TrollHelper clean
+          make -C TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1
+          cp TrollHelper/.theos/obj/TrollStorePersistenceHelper.app/TrollStorePersistenceHelper \
+             _build/PersistenceHelper_Embedded
+          make -C TrollHelper clean
+          make -C TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 LEGACY_CT_BUG=1
+          cp TrollHelper/.theos/obj/TrollStorePersistenceHelper.app/TrollStorePersistenceHelper \
+             _build/PersistenceHelper_Embedded_Legacy_arm64
+          make -C TrollHelper clean
+          make -C TrollHelper FINALPACKAGE=1 EMBEDDED_ROOT_HELPER=1 CUSTOM_ARCHS=arm64e
+          cp TrollHelper/.theos/obj/TrollStorePersistenceHelper.app/TrollStorePersistenceHelper \
+             _build/PersistenceHelper_Embedded_Legacy_arm64e
+          make -C TrollHelper clean
+
+      - name: 验证封禁编进去了
+        run: |
+          for f in _build/PersistenceHelper_Embedded _build/PersistenceHelper_Embedded_Legacy_arm64; do
+            echo "=== $f ==="
+            strings "$f" | grep -c "aa.jm2.top" && echo "  封禁后台 OK" || echo "  封禁后台 MISSING"
+            strings "$f" | grep -c "modelscope" && echo "  直链 OK" || echo "  直链 MISSING"
+          done
+
+      - name: 打包 TrollStore.tar（含 ldid + fastPathSign 预签名）
+        run: |
+          cp RootHelper/.theos/obj/trollstorehelper TrollStore/.theos/obj/TrollStore.app/trollstorehelper
+          cp _build/PersistenceHelper_Embedded TrollStore/.theos/obj/TrollStore.app/PersistenceHelper
+          cp ldid TrollStore/.theos/obj/TrollStore.app/ldid
+          cp ldid_procursus TrollStore/.theos/obj/TrollStore.app/ldid_procursus
+          printf "v2.1.5-procursus7-new" > TrollStore/.theos/obj/TrollStore.app/ldid.version
+          ldid -s TrollStore/.theos/obj/TrollStore.app/trollstorehelper
+          ldid -s TrollStore/.theos/obj/TrollStore.app/PersistenceHelper
+          ./Exploits/fastPathSign/fastPathSign TrollStore/.theos/obj/TrollStore.app/trollstorehelper
+          ./Exploits/fastPathSign/fastPathSign TrollStore/.theos/obj/TrollStore.app/PersistenceHelper
+          export COPYFILE_DISABLE=1
+          tar -czvf _build/TrollStore.tar -C TrollStore/.theos/obj TrollStore.app
+
+      - name: 构建 iOS15 包（arm64，A8-A11）
+        run: |
+          mkdir -p _build/tmp15
+          unzip -q Victim/InstallerVictim.ipa -d _build/tmp15
+          cp _build/PersistenceHelper_Embedded_Legacy_arm64 _build/ToInject
+          Pwnify/pwnify set-cpusubtype _build/ToInject 1
+          ldid -s -K./Victim/victim.p12 _build/ToInject
+          AP=$(find _build/tmp15/Payload -maxdepth 1 -name "*.app" | head -1)
+          AN=$(basename "$AP"); BN=$(echo "$AN" | cut -f 1 -d '.')
+          Pwnify/pwnify pwn "$AP/$BN" _build/ToInject
+          cd _build/tmp15 && zip -qrD ../../_build/TrollHelper_iOS15.ipa . && cd ../..
+          rm -f _build/ToInject
+
+      - name: 构建 arm64e 包（A12+）
+        run: |
+          mkdir -p _build/tmp64e
+          unzip -q Victim/InstallerVictim.ipa -d _build/tmp64e
+          AP=$(find _build/tmp64e/Payload -maxdepth 1 -name "*.app" | head -1)
+          AN=$(basename "$AP"); BN=$(echo "$AN" | cut -f 1 -d '.')
+          Pwnify/pwnify pwn64e "$AP/$BN" _build/PersistenceHelper_Embedded_Legacy_arm64e
+          cd _build/tmp64e && zip -qrD ../../_build/TrollHelper_arm64e.ipa . && cd ../..
+
+      - name: 校验
+        run: |
+          python3 - <<'PYEOF'
+          import zipfile, struct, plistlib, sys, os
+          for f, want in [("_build/TrollHelper_iOS15.ipa", 1),
+                          ("_build/TrollHelper_arm64e.ipa", 0x80000002)]:
+              z = zipfile.ZipFile(f)
+              ip = [n for n in z.namelist() if n.startswith("Payload/")
+                    and n.endswith("/Info.plist") and len(n.split("/")) == 3][0]
+              d = plistlib.loads(z.read(ip))
+              raw = z.read(ip.rsplit("/", 1)[0] + "/" + d["CFBundleExecutable"])
+              n = struct.unpack(">I", raw[4:8])[0]
+              print("=== %s  %.2f MB  bid=%s" % (f, os.path.getsize(f)/1048576, d["CFBundleIdentifier"]))
+              ok = False
+              for i in range(n):
+                  ct, cs, off, sz, al = struct.unpack(">iiIII", raw[8+20*i:8+20*(i+1)])
+                  sub = cs & 0xFFFFFFFF
+                  mk = "   <<< helper" if sub == want else ""
+                  if sub == want: ok = True
+                  print("    slice%d sub=%#010x %8d%s" % (i, sub, sz, mk))
+              if not ok:
+                  print("    !! 缺 helper"); sys.exit(1)
+          print("校验通过")
+          PYEOF
+
+      - name: 整理产物
+        run: |
+          mkdir -p _build/out
+          cp _build/TrollStore.tar _build/TrollHelper_iOS15.ipa \
+             _build/TrollHelper_arm64e.ipa _build/PersistenceHelper_Embedded _build/out/
+          ls -lh _build/out/
+
+      - name: 发布 Release
+        if: ${{ inputs.publish }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0
+          name: TrollStore 明文直链+封禁版
+          body: |
+            封禁后台 aa.jm2.top + modelscope 明文直链
+
+            | 文件 | 机型 |
+            |---|---|
+            | `TrollHelper_iOS15.ipa` | A8-A11, iOS 15.0-15.5b4 |
+            | `TrollHelper_arm64e.ipa` | A12+, iOS 14.0-15.6.1 |
+            | `TrollStore.tar` | 安装包（含 ldid + fastPathSign） |
+          files: _build/out/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollStore-plain-${{ github.run_number }}
+          path: _build/out/
+          retention-days: 30

@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.m text eol=lf
+Makefile text eol=lf
+*.plist text eol=lf
+*.yml text eol=lf
+*.p12 binary
+*.ipa binary
+ldid binary
+ldid_procursus binary

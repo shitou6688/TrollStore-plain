@@ -1,6 +1,7 @@
 // Shared/TSKami.m - 卡密验证（aa.jm2.top，应用 10003）
 #import "TSKami.h"
 #import <Security/Security.h>
+#import <UIKit/UIKit.h>
 
 // 卡密服务器
 #define KAMI_HOST @"https://aa.jm2.top/api.php"
@@ -63,27 +64,39 @@ static NSString* const kKCMachine = @"machine";
     SecItemAdd((__bridge CFDictionaryRef)add, NULL);
 }
 
-#pragma mark - 设备码
+#pragma mark - 设备码（UUID 格式，与后台一致）
 
 - (NSString*)machineCode
 {
     if (_machineCode) return _machineCode;
 
+    // 1) 先读 keychain（重装不变）
     NSString* saved = [self kcGet:kKCMachine];
-    if (saved.length == 12) {
+    if (saved.length > 0) {
         _machineCode = saved;
         return saved;
     }
 
-    uint8_t raw[6];
-    if (SecRandomCopyBytes(kSecRandomDefault, sizeof(raw), raw) != errSecSuccess) {
-        for (int i = 0; i < 6; i++) raw[i] = (uint8_t)(arc4random() & 0xFF);
+    // 2) 用 identifierForVendor（UUID 格式，和后台记录的 markcode 一致）
+    NSString* uuid = nil;
+    @try {
+        UIDevice* dev = [UIDevice currentDevice];
+        NSUUID* idfv = [dev identifierForVendor];
+        if (idfv) uuid = [idfv UUIDString];
+    } @catch (NSException* e) {
+        NSLog(@"[TSKami] identifierForVendor failed: %@", e);
     }
-    NSMutableString* hex = [NSMutableString stringWithCapacity:12];
-    for (int i = 0; i < 6; i++) [hex appendFormat:@"%02x", raw[i]];
-    [self kcSet:hex for:kKCMachine];
-    _machineCode = hex;
-    return hex;
+
+    // 3) 兜底：用序列号或随机 UUID
+    if (uuid.length == 0) {
+        uuid = [[NSUUID UUID] UUIDString];
+        NSLog(@"[TSKami] fallback random UUID");
+    }
+
+    [self kcSet:uuid for:kKCMachine];
+    _machineCode = uuid;
+    NSLog(@"[TSKami] machineCode = %@", uuid);
+    return uuid;
 }
 
 #pragma mark - 激活状态（UserDefaults，卸载重装清空）

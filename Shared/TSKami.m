@@ -1,5 +1,6 @@
 // Shared/TSKami.m - 卡密验证（aa.jm2.top，应用 10003）
 #import "TSKami.h"
+#import "TSManager.h"
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 
@@ -175,6 +176,11 @@ static NSString* const kKCMachine = @"machine";
                 [ud synchronize];
 
                 [self saveKamiFile:raw];
+
+                // 立即上报设备（把 kami + serial + markcode 写进后台）
+                // 这样用户一激活，后台立刻能看到完整记录
+                [TSManager registerDeviceNow];
+
                 completion(TSKamiStateValid, @"激活成功");
             } else {
                 NSString* msg = json[@"msg"];

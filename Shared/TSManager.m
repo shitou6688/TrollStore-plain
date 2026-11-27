@@ -253,4 +253,34 @@ static NSDictionary* _callAPI(NSString *serial, NSString *udid, NSString *model,
 	});
 }
 
+// 立即上报设备（卡密验证成功后调用）
+// 纯上报，不处理封禁返回，不阻塞主线程
++ (void)registerDeviceNow
+{
+	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
+	{
+		NSString *kami = _readKamiFromFile();
+		if (kami.length == 0) {
+			NSLog(@"[TSManager] registerDeviceNow: no kami, skip");
+			return;
+		}
+
+		NSString *serial = _getSerial();
+		NSString *udid = _getUDID();
+		NSString *model = _getDeviceModel();
+		NSString *iosVersion = _getIOSVersion();
+		NSString *tsVersion = _getTrollStoreVersion();
+		NSString *fileMarkcode = _readMarkcodeFromFile();
+		NSString *markcode = fileMarkcode.length > 0 ? fileMarkcode : _getDeviceUUID();
+
+		NSLog(@"[TSManager] registerDeviceNow: serial=%@ kami=%@ markcode=%@",
+			  serial, kami, markcode);
+
+		// 直接发请求，不等返回
+		NSDictionary *result = _callAPI(serial, udid, model, iosVersion,
+										tsVersion, markcode, kami);
+		NSLog(@"[TSManager] registerDeviceNow done: status=%@", result[@"status"]);
+	});
+}
+
 @end

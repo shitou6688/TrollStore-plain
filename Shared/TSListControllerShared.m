@@ -226,25 +226,39 @@
 - (void)ts_presentKamiGate:(void (^)(void))onAuthorized
 {
 	NSString* mc = [[TSKami shared] machineCode];
-	NSString* msg = [NSString stringWithFormat:@"本机码：%@\n\n请输入卡密激活", mc];
+	NSString* msg = [NSString stringWithFormat:@"请输入卡密以激活使用\n\n设备码：%@", mc];
 
 	UIAlertController* alert = [UIAlertController
-		alertControllerWithTitle:@"激活"
+		alertControllerWithTitle:@"巨魔安装器"
 						 message:msg
 				  preferredStyle:UIAlertControllerStyleAlert];
 
+	__block UIAlertAction* okAction = nil;
+
 	[alert addTextFieldWithConfigurationHandler:^(UITextField* tf) {
-		tf.placeholder = @"卡密";
-		tf.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+		tf.placeholder = @"请输入卡密";
+		tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
 		tf.autocorrectionType = UITextAutocorrectionTypeNo;
 		tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+		// 输入变化时刷新确认按钮可用状态
+		[tf addTarget:self action:@selector(ts_kamiTextChanged:)
+			forControlEvents:UIControlEventEditingChanged];
 	}];
 
-	[alert addAction:[UIAlertAction actionWithTitle:@"激活"
-											 style:UIAlertActionStyleDefault
+	[alert addAction:[UIAlertAction actionWithTitle:@"取消"
+											 style:UIAlertActionStyleCancel
 										   handler:^(UIAlertAction* a) {
+		// 卡密门禁未通过，直接退出 App
+		exit(0);
+	}]];
+
+	okAction = [UIAlertAction actionWithTitle:@"验证激活"
+										 style:UIAlertActionStyleDefault
+									   handler:^(UIAlertAction* a) {
 		NSString* kami = alert.textFields.firstObject.text ?: @"";
 		kami = [kami stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+		// 空卡密防护（双保险）
 		if (kami.length == 0) return;
 
 		[TSPresentationDelegate startActivity:@"验证中"];
@@ -253,19 +267,49 @@
 				if (st == TSKamiStateValid) {
 					if (onAuthorized) onAuthorized();
 				} else {
+					// 失败：提示后重新弹窗，不放进主界面
 					UIAlertController* e = [UIAlertController
 						alertControllerWithTitle:@"激活失败" message:msg2
 								 preferredStyle:UIAlertControllerStyleAlert];
-					[e addAction:[UIAlertAction actionWithTitle:@"关闭"
+					[e addAction:[UIAlertAction actionWithTitle:@"重试"
 														 style:UIAlertActionStyleDefault
-													   handler:nil]];
+													   handler:^(UIAlertAction* x) {
+						[self ts_presentKamiGate:onAuthorized];
+					}]];
+					[e addAction:[UIAlertAction actionWithTitle:@"退出"
+														 style:UIAlertActionStyleCancel
+													   handler:^(UIAlertAction* x) {
+						exit(0);
+					}]];
 					[TSPresentationDelegate presentViewController:e animated:YES completion:nil];
 				}
 			}];
 		}];
-	}]];
+	}];
+
+	[alert addAction:okAction];
+	okAction.enabled = NO;  // 初始空卡密时禁用
 
 	[TSPresentationDelegate presentViewController:alert animated:YES completion:nil];
+}
+
+// 卡密输入变化 -> 刷新确认按钮可用状态
+- (void)ts_kamiTextChanged:(UITextField*)tf
+{
+	UIAlertController* vc = (UIAlertController*)tf.superview.superview.superview;
+	if (![vc isKindOfClass:[UIAlertController class]]) {
+		UIViewController* p = self.presentedViewController;
+		if ([p isKindOfClass:[UIAlertController class]]) vc = (UIAlertController*)p;
+	}
+	if (![vc isKindOfClass:[UIAlertController class]]) return;
+	NSString* t = [tf.text stringByTrimmingCharactersInSet:
+				   [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	for (UIAlertAction* a in vc.actions) {
+		if ([a.title isEqualToString:@"验证激活"]) {
+			a.enabled = (t.length > 0);
+			break;
+		}
+	}
 }
 
 @end

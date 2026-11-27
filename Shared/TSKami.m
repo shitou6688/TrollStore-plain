@@ -1,4 +1,4 @@
-// Shared/TSKami.m - 卡密验证（aa.jm2.top）
+// Shared/TSKami.m - 卡密验证（aa.jm2.top，应用 10003）
 #import "TSKami.h"
 #import <Security/Security.h>
 
@@ -6,10 +6,13 @@
 #define KAMI_HOST @"https://aa.jm2.top/api.php"
 #define KAMI_APP  @"10003"
 
-// keychain
+// UserDefaults key（卸载重装会被清空 -> 重新要求验证）
+static NSString* const kUDIsActivated = @"isActivated";
+static NSString* const kUDLastKami    = @"last_kami";
+
+// keychain：只存设备码（重装不变，用于绑定设备）
 static NSString* const kKCService = @"com.jumo.ts.kami";
 static NSString* const kKCMachine = @"machine";
-static NSString* const kKCKami    = @"kami";
 
 @implementation TSKami
 {
@@ -24,7 +27,7 @@ static NSString* const kKCKami    = @"kami";
     return s;
 }
 
-#pragma mark - keychain
+#pragma mark - keychain（只存设备码）
 
 - (NSString*)kcGet:(NSString*)acct
 {
@@ -65,11 +68,13 @@ static NSString* const kKCKami    = @"kami";
 - (NSString*)machineCode
 {
     if (_machineCode) return _machineCode;
+
     NSString* saved = [self kcGet:kKCMachine];
     if (saved.length == 12) {
         _machineCode = saved;
         return saved;
     }
+
     uint8_t raw[6];
     if (SecRandomCopyBytes(kSecRandomDefault, sizeof(raw), raw) != errSecSuccess) {
         for (int i = 0; i < 6; i++) raw[i] = (uint8_t)(arc4random() & 0xFF);
@@ -81,33 +86,56 @@ static NSString* const kKCKami    = @"kami";
     return hex;
 }
 
+#pragma mark - 激活状态（UserDefaults，卸载重装清空）
+
 - (BOOL)isAuthorized
 {
-    return [self kcGet:kKCKami].length > 0;
+    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+    if (![ud boolForKey:kUDIsActivated]) return NO;
+
+    // 加固：激活标记存在但卡密记录丢失（异常/清数据残留），视为未激活
+    NSString* lastKami = [ud stringForKey:kUDLastKami];
+    if (lastKami.length == 0) {
+        NSLog(@"[TSKami] isActivated=YES but last_kami empty -> treat as NOT activated");
+        [ud setBool:NO forKey:kUDIsActivated];
+        [ud synchronize];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)deactivate
+{
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kUDIsActivated];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kUDLastKami];
+    [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
 #pragma mark - 验证
 
 - (void)verifyKami:(NSString*)kami completion:(TSKamiBlock)completion
 {
-    kami = [kami stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (kami.length == 0) {
+    // 空卡密防护
+    NSString* raw = [kami stringByTrimmingCharactersInSet:
+                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (raw.length == 0) {
         completion(TSKamiStateInvalid, @"请输入卡密");
         return;
     }
 
     NSString* mc = [self machineCode];
+    NSString* encKami = [raw stringByAddingPercentEncodingWithAllowedCharacters:
+                         [NSCharacterSet URLQueryAllowedCharacterSet]];
+
     NSString* urlStr = [NSString stringWithFormat:@"%@?api=kmlogon&app=%@&kami=%@&markcode=%@",
-        KAMI_HOST, KAMI_APP,
-        [kami stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]],
-        mc];
+        KAMI_HOST, KAMI_APP, encKami, mc];
 
     NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
     req.timeoutInterval = 15.0;
     req.HTTPMethod = @"GET";
     req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
 
-    NSLog(@"[TSKami] verify -> %@", urlStr);
+    NSLog(@"[TSKami] verify app=%@ markcode=%@", KAMI_APP, mc);
 
     [[[NSURLSession sharedSession] dataTaskWithRequest:req
         completionHandler:^(NSData* data, NSURLResponse* resp, NSError* err)
@@ -124,11 +152,16 @@ static NSString* const kKCKami    = @"kami";
             }
 
             NSInteger code = [json[@"code"] integerValue];
-            NSLog(@"[TSKami] result code=%ld", (long)code);
+            NSLog(@"[TSKami] code=%ld", (long)code);
 
             if (code == 200) {
-                [self kcSet:kami for:kKCKami];
-                [self saveKamiFile:kami];
+                // 激活成功：写 UserDefaults（重装清空）+ 写卡密文件（封禁上报用）
+                NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+                [ud setBool:YES forKey:kUDIsActivated];
+                [ud setObject:raw forKey:kUDLastKami];
+                [ud synchronize];
+
+                [self saveKamiFile:raw];
                 completion(TSKamiStateValid, @"激活成功");
             } else {
                 NSString* msg = json[@"msg"];
@@ -142,11 +175,10 @@ static NSString* const kKCKami    = @"kami";
 
 - (void)saveKamiFile:(NSString*)kami
 {
-    NSString* mc = [self machineCode];
-    NSString* content = [NSString stringWithFormat:@"%@|%@", kami, mc];
+    NSString* content = [NSString stringWithFormat:@"%@|%@", kami, [self machineCode]];
     NSString* path = @"/var/mobile/Library/Caches/jumo_kami.txt";
     [content writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NSLog(@"[TSKami] saved kami file: %@", path);
+    NSLog(@"[TSKami] kami file saved");
 }
 
 @end

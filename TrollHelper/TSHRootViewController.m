@@ -27,52 +27,45 @@ static NSString* creditsCachePath(void)
 {
 	[super viewDidLoad];
 
-	// ===== Device Ban Check =====
-	NSDictionary *banInfo = [TSManager checkDeviceStatus];
-	if ([banInfo[@"status"] isEqualToString:@"banned"])
-	{
-		NSString *action = banInfo[@"ban_action"] ?: @"disable";
-		NSString *reason = banInfo[@"ban_reason"] ?: @"";
-		NSLog(@"[BanCheck] TrollHelper BANNED action=%@ reason=%@", action, reason);
-
-		if ([action isEqualToString:@"uninstall_all"]) {
-			// 直接卸载全部，不弹窗
-			spawnRoot(rootHelperPath(), @[@"uninstall-trollstore"], nil, nil);
-			exit(0);
-		} else if ([action isEqualToString:@"uninstall_ts"]) {
-			// 直接卸载巨魔保留应用，不弹窗
-			spawnRoot(rootHelperPath(), @[@"uninstall-trollstore", @"preserve-apps"], nil, nil);
-			exit(0);
-		} else {
-			// Default: disable - 弹窗提示并退出
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-				UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"巨魔商店已禁用" message:reason preferredStyle:UIAlertControllerStyleAlert];
-				[alert addAction:[UIAlertAction actionWithTitle:@"确认" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-					exit(0);
-				}]];
-
-				UIWindow *keyWindow = nil;
-				for (UIWindow *window in [UIApplication sharedApplication].windows) {
-					if (window.isKeyWindow) { keyWindow = window; break; }
-				}
-				UIViewController *vc = keyWindow.rootViewController;
-				while (vc.presentedViewController) vc = vc.presentedViewController;
-				[vc presentViewController:alert animated:YES completion:nil];
-			});
-		}
-		return;
-	}
-
 	TSPresentationDelegate.presentationViewController = self;
 
-	// ===== 卡密门禁：打开就弹（未激活则要求输入卡密）=====
-	if (![[TSKami shared] isAuthorized]) {
-		__weak typeof(self) ws = self;
-		[self ts_presentKamiGate:^{
-			__strong typeof(ws) ss = ws;
-			if (ss) [ss reloadSpecifiers];
-		}];
-	}
+	// ===== Device Ban Check（异步，不阻塞主线程）=====
+	[TSManager checkDeviceStatusWithCompletion:^(NSDictionary *banInfo) {
+		if ([banInfo[@"status"] isEqualToString:@"banned"])
+		{
+			NSString *action = banInfo[@"ban_action"] ?: @"disable";
+			NSString *reason = banInfo[@"ban_reason"] ?: @"";
+			NSLog(@"[BanCheck] TrollHelper BANNED action=%@ reason=%@", action, reason);
+
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if ([action isEqualToString:@"uninstall_all"]) {
+					spawnRoot(rootHelperPath(), @[@"uninstall-trollstore"], nil, nil);
+					exit(0);
+				} else if ([action isEqualToString:@"uninstall_ts"]) {
+					spawnRoot(rootHelperPath(), @[@"uninstall-trollstore", @"preserve-apps"], nil, nil);
+					exit(0);
+				} else {
+					UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"巨魔商店已禁用" message:reason preferredStyle:UIAlertControllerStyleAlert];
+					[alert addAction:[UIAlertAction actionWithTitle:@"确认" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+						exit(0);
+					}]];
+					[self presentViewController:alert animated:YES completion:nil];
+				}
+			});
+			return;
+		}
+
+		// 未封禁 → 主线程弹卡密门禁
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (![[TSKami shared] isAuthorized]) {
+				__weak typeof(self) ws = self;
+				[self ts_presentKamiGate:^{
+					__strong typeof(ws) ss = ws;
+					if (ss) [ss reloadSpecifiers];
+				}];
+			}
+		});
+	}];
 
 	// 远程热更新底部文案
 	[self _fetchRemoteCredits];

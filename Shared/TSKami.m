@@ -122,7 +122,7 @@ static NSString* kamiStatePath(void)
         return NO;
     }
     // 格式: kami|activated
-    NSArray* parts = [content componentsSeparatedByString:@"|"];
+    NSArray<NSString*>* parts = [content componentsSeparatedByString:@"|"];
     if (parts.count < 2 || ![parts[1] isEqualToString:@"activated"]) {
         return NO;
     }
@@ -137,7 +137,7 @@ static NSString* kamiStatePath(void)
                                                  encoding:NSUTF8StringEncoding
                                                     error:nil];
     if (content.length == 0) return nil;
-    NSArray* parts = [content componentsSeparatedByString:@"|"];
+    NSArray<NSString*>* parts = [content componentsSeparatedByString:@"|"];
     return (parts.count >= 1 && parts[0].length > 0) ? parts[0] : nil;
 }
 

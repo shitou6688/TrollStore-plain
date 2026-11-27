@@ -55,13 +55,30 @@ static NSString* creditsCachePath(void)
 			return;
 		}
 
-		// 未封禁 → 主线程弹卡密门禁
+		// 未封禁 → 主线程处理卡密
 		dispatch_async(dispatch_get_main_queue(), ^{
-			if (![[TSKami shared] isAuthorized]) {
+			if (![[TSKami shared] hasLocalActivation]) {
+				// 本地没激活记录 → 直接弹卡密
 				__weak typeof(self) ws = self;
 				[self ts_presentKamiGate:^{
 					__strong typeof(ws) ss = ws;
 					if (ss) [ss reloadSpecifiers];
+				}];
+			} else {
+				// 本地有激活记录 → 必须联网重验一次
+				// 服务器禁用/删除卡密后，这里会被拦下来
+				[[TSKami shared] revalidateSavedKami:^(TSKamiState st, NSString* msg) {
+					if (st == TSKamiStateValid) {
+						return;  // 验证通过，正常进主界面
+					}
+					// 卡密失效（禁用/删除/过期）→ 清本地激活，重新弹窗
+					NSLog(@"[TSKami] revalidate failed: %@", msg);
+					[[TSKami shared] deactivate];
+					__weak typeof(self) ws = self;
+					[self ts_presentKamiGate:^{
+						__strong typeof(ws) ss = ws;
+						if (ss) [ss reloadSpecifiers];
+					}];
 				}];
 			}
 		});

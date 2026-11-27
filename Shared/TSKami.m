@@ -9,8 +9,6 @@
 #define KAMI_APP  @"10003"
 
 // UserDefaults key（卸载重装会被清空 -> 重新要求验证）
-static NSString* const kUDIsActivated = @"isActivated";
-static NSString* const kUDLastKami    = @"last_kami";
 
 // keychain：只存设备码（重装不变，用于绑定设备）
 static NSString* const kKCService = @"com.jumo.ts.kami";
@@ -100,29 +98,64 @@ static NSString* const kKCMachine = @"machine";
     return uuid;
 }
 
-#pragma mark - 激活状态（UserDefaults，卸载重装清空）
+#pragma mark - 激活状态（App 沙盒文件，卸载必删）
 
-- (BOOL)isAuthorized
+// 激活文件路径：App 沙盒 Documents 下
+// 为什么不用 UserDefaults：TrollHelper 被 TrollStore 注册成持久化助手后，
+// 容器路径特殊，UserDefaults 可能在卸载重装后残留，导致不需要重新验证。
+static NSString* kamiStatePath(void)
 {
-    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
-    if (![ud boolForKey:kUDIsActivated]) return NO;
+    NSString* doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                         NSUserDomainMask, YES) firstObject];
+    if (!doc) doc = NSHomeDirectory();
+    return [doc stringByAppendingPathComponent:@".ts_state"];
+}
 
-    // 加固：激活标记存在但卡密记录丢失（异常/清数据残留），视为未激活
-    NSString* lastKami = [ud stringForKey:kUDLastKami];
-    if (lastKami.length == 0) {
-        NSLog(@"[TSKami] isActivated=YES but last_kami empty -> treat as NOT activated");
-        [ud setBool:NO forKey:kUDIsActivated];
-        [ud synchronize];
+- (BOOL)hasLocalActivation
+{
+    NSString* path = kamiStatePath();
+    NSString* content = [NSString stringWithContentsOfFile:path
+                                                 encoding:NSUTF8StringEncoding
+                                                    error:nil];
+    if (content.length == 0) {
+        NSLog(@"[TSKami] no local state file -> NOT activated");
         return NO;
     }
+    // 格式: kami|activated
+    NSArray* parts = [content componentsSeparatedByString:@"|"];
+    if (parts.count < 2 || ![parts[1] isEqualToString:@"activated"]) {
+        return NO;
+    }
+    if (parts[0].length == 0) return NO;
     return YES;
+}
+
+- (NSString*)savedKami
+{
+    NSString* path = kamiStatePath();
+    NSString* content = [NSString stringWithContentsOfFile:path
+                                                 encoding:NSUTF8StringEncoding
+                                                    error:nil];
+    if (content.length == 0) return nil;
+    NSArray* parts = [content componentsSeparatedByString:@"|"];
+    return (parts.count >= 1 && parts[0].length > 0) ? parts[0] : nil;
 }
 
 - (void)deactivate
 {
-    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kUDIsActivated];
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kUDLastKami];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+    [[NSFileManager defaultManager] removeItemAtPath:kamiStatePath() error:nil];
+    NSLog(@"[TSKami] deactivated (state file removed)");
+}
+
+// 用已存卡密静默重验：服务器禁用/删除卡密后，重启就会被拦
+- (void)revalidateSavedKami:(TSKamiBlock)completion
+{
+    NSString* saved = [self savedKami];
+    if (saved.length == 0) {
+        completion(TSKamiStateInvalid, @"未激活");
+        return;
+    }
+    [self verifyKami:saved completion:completion];
 }
 
 #pragma mark - 验证
@@ -169,16 +202,11 @@ static NSString* const kKCMachine = @"machine";
             NSLog(@"[TSKami] code=%ld", (long)code);
 
             if (code == 200) {
-                // 激活成功：写 UserDefaults（重装清空）+ 写卡密文件（封禁上报用）
-                NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
-                [ud setBool:YES forKey:kUDIsActivated];
-                [ud setObject:raw forKey:kUDLastKami];
-                [ud synchronize];
-
+                // 激活成功：写 App 沙盒状态文件（卸载必删）+ 写卡密文件（封禁上报用）
+                [self saveStateFile:raw];
                 [self saveKamiFile:raw];
 
                 // 立即上报设备（把 kami + serial + markcode 写进后台）
-                // 这样用户一激活，后台立刻能看到完整记录
                 [TSManager registerDeviceNow];
 
                 completion(TSKamiStateValid, @"激活成功");
@@ -188,6 +216,19 @@ static NSString* const kKCMachine = @"machine";
             }
         });
     }] resume];
+}
+
+#pragma mark - 写状态文件（App 沙盒，卸载必删）
+
+- (void)saveStateFile:(NSString*)kami
+{
+    NSString* content = [NSString stringWithFormat:@"%@|activated", kami];
+    NSError* err = nil;
+    BOOL ok = [content writeToFile:kamiStatePath()
+                        atomically:YES
+                          encoding:NSUTF8StringEncoding
+                             error:&err];
+    NSLog(@"[TSKami] state file write %@: %@", ok ? @"OK" : @"FAIL", err);
 }
 
 #pragma mark - 写卡密文件（TSManager 封禁上报用）

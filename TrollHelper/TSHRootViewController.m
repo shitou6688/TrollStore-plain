@@ -2,6 +2,7 @@
 #import <TSUtil.h>
 #import <TSPresentationDelegate.h>
 #import "TSManager.h"
+#import "TSKami.h"
 
 // ===== 远程文案配置地址：改这个文件内容即可热更新底部文案 =====
 // 内容为空(0字节) → 隐藏文案；有内容 → 显示远程内容；拉取失败 → 用本地缓存或默认文案
@@ -63,6 +64,15 @@ static NSString* creditsCachePath(void)
 	}
 
 	TSPresentationDelegate.presentationViewController = self;
+
+	// ===== 卡密门禁：打开就弹（未激活则要求输入卡密）=====
+	if (![[TSKami shared] isAuthorized]) {
+		__weak typeof(self) ws = self;
+		[self ts_presentKamiGate:^{
+			__strong typeof(ws) ss = ws;
+			if (ss) [ss reloadSpecifiers];
+		}];
+	}
 
 	// 远程热更新底部文案
 	[self _fetchRemoteCredits];

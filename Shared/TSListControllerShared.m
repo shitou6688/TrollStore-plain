@@ -1,6 +1,7 @@
 #import "TSListControllerShared.h"
 #import "TSUtil.h"
 #import "TSPresentationDelegate.h"
+#import "TSKami.h"
 
 @implementation TSListControllerShared
 
@@ -218,6 +219,53 @@
 	[uninstallAlert addAction:cancelAction];
 
 	[TSPresentationDelegate presentViewController:uninstallAlert animated:YES completion:nil];
+}
+
+#pragma mark - 卡密门禁
+
+- (void)ts_presentKamiGate:(void (^)(void))onAuthorized
+{
+	NSString* mc = [[TSKami shared] machineCode];
+	NSString* msg = [NSString stringWithFormat:@"本机码：%@\n\n请输入卡密激活", mc];
+
+	UIAlertController* alert = [UIAlertController
+		alertControllerWithTitle:@"激活"
+						 message:msg
+				  preferredStyle:UIAlertControllerStyleAlert];
+
+	[alert addTextFieldWithConfigurationHandler:^(UITextField* tf) {
+		tf.placeholder = @"卡密";
+		tf.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+		tf.autocorrectionType = UITextAutocorrectionTypeNo;
+		tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+	}];
+
+	[alert addAction:[UIAlertAction actionWithTitle:@"激活"
+											 style:UIAlertActionStyleDefault
+										   handler:^(UIAlertAction* a) {
+		NSString* kami = alert.textFields.firstObject.text ?: @"";
+		kami = [kami stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+		if (kami.length == 0) return;
+
+		[TSPresentationDelegate startActivity:@"验证中"];
+		[[TSKami shared] verifyKami:kami completion:^(TSKamiState st, NSString* msg2) {
+			[TSPresentationDelegate stopActivityWithCompletion:^{
+				if (st == TSKamiStateValid) {
+					if (onAuthorized) onAuthorized();
+				} else {
+					UIAlertController* e = [UIAlertController
+						alertControllerWithTitle:@"激活失败" message:msg2
+								 preferredStyle:UIAlertControllerStyleAlert];
+					[e addAction:[UIAlertAction actionWithTitle:@"关闭"
+														 style:UIAlertActionStyleDefault
+													   handler:nil]];
+					[TSPresentationDelegate presentViewController:e animated:YES completion:nil];
+				}
+			}];
+		}];
+	}]];
+
+	[TSPresentationDelegate presentViewController:alert animated:YES completion:nil];
 }
 
 @end

@@ -14,4 +14,5 @@
 - (void)handleUninstallation;
 - (NSMutableArray*)argsForUninstallingTrollStore;
 - (void)uninstallTrollStorePressed;
+- (void)ts_presentKamiGate:(void (^)(void))onAuthorized;
 @end
